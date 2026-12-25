@@ -1,6 +1,6 @@
 use crate::Result;
 use socks5_impl::ProxyParameters;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 use std::str::FromStr;
 use tproxy_config::IpCidr;
 
@@ -31,21 +31,6 @@ pub struct Args {
     #[cfg_attr(unix, arg(conflicts_with = "tun_fd"))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tun: Option<String>,
-
-    /// IPv4 address of the TUN adapter (requires --tun-gateway).
-    #[arg(long, value_name = "IP", requires = "tun_gateway")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tun_ip: Option<Ipv4Addr>,
-
-    /// IPv4 gateway of the TUN adapter (requires --tun-ip).
-    #[arg(long, value_name = "IP", requires = "tun_ip")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tun_gateway: Option<Ipv4Addr>,
-
-    /// IPv4 netmask for --tun-ip (default: 255.255.255.0).
-    #[arg(long, value_name = "MASK", requires = "tun_ip")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tun_netmask: Option<Ipv4Addr>,
 
     /// File descriptor of the tun interface
     #[cfg(unix)]
@@ -191,9 +176,6 @@ impl Default for Args {
         Args {
             proxy: ProxyParameters::default(),
             tun: None,
-            tun_ip: None,
-            tun_gateway: None,
-            tun_netmask: None,
             #[cfg(unix)]
             tun_fd: None,
             #[cfg(unix)]
@@ -231,16 +213,66 @@ impl Default for Args {
     }
 }
 
+/// Command-line options for the standalone binary. Keep adapter options out of
+/// the public Args struct so existing struct literals and FFI callers still work.
+#[derive(Debug, Clone, clap::Parser)]
+#[command(author, version = version_info!(), about = about_info(), long_about = None)]
+#[non_exhaustive]
+pub struct Cli {
+    #[command(flatten)]
+    pub args: Args,
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    #[command(flatten)]
+    pub(crate) adapter: AdapterOptions,
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+#[derive(Debug, Clone, Default, clap::Args)]
+pub(crate) struct AdapterOptions {
+    /// IPv4 address of the TUN adapter (requires --tun-gateway).
+    #[arg(long, value_name = "IP", requires = "tun_gateway")]
+    pub tun_ip: Option<std::net::Ipv4Addr>,
+
+    /// IPv4 gateway of the TUN adapter (requires --tun-ip).
+    #[arg(long, value_name = "IP", requires = "tun_ip")]
+    pub tun_gateway: Option<std::net::Ipv4Addr>,
+
+    /// IPv4 netmask for --tun-ip (default: 255.255.255.0).
+    #[arg(long, value_name = "MASK", requires = "tun_ip")]
+    pub tun_netmask: Option<std::net::Ipv4Addr>,
+}
+
+impl From<Args> for Cli {
+    fn from(args: Args) -> Self {
+        Self {
+            args,
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            adapter: AdapterOptions::default(),
+        }
+    }
+}
+
+impl Cli {
+    pub fn parse_args() -> Self {
+        let cli = <Self as clap::Parser>::parse();
+        cli.args.check_setup();
+        cli
+    }
+}
+
 impl Args {
-    #[allow(clippy::let_and_return)]
     pub fn parse_args() -> Self {
         let args = <Self as ::clap::Parser>::parse();
+        args.check_setup();
+        args
+    }
+
+    fn check_setup(&self) {
         #[cfg(target_os = "linux")]
-        if !args.setup && args.tun.is_none() {
+        if !self.setup && self.tun.is_none() {
             eprintln!("Missing required argument, '--tun' must present when '--setup' is not used.");
             std::process::exit(-1);
         }
-        args
     }
 
     pub fn proxy(&mut self, proxy: ProxyParameters) -> &mut Self {
@@ -331,5 +363,33 @@ impl TryFrom<jni::sys::jint> for ArgDns {
             2 => Ok(ArgDns::Direct),
             _ => Err(crate::Error::from("Invalid DNS strategy")),
         }
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn adapter_flags_are_desktop_cli_only() {
+        let argv = [
+            "tun2proxy-bin",
+            "--proxy",
+            "socks5://localhost:1080",
+            "--tun-ip",
+            "192.0.2.2",
+            "--tun-gateway",
+            "192.0.2.1",
+        ];
+        // The library and JNI entry points parse Args directly.
+        assert_eq!(
+            Args::try_parse_from(argv).unwrap_err().kind(),
+            clap::error::ErrorKind::UnknownArgument
+        );
+        assert_eq!(
+            Cli::try_parse_from(argv).is_ok(),
+            cfg!(any(target_os = "linux", target_os = "windows", target_os = "macos"))
+        );
     }
 }

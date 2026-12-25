@@ -1,4 +1,4 @@
-use crate::Args;
+use crate::{Args, Cli};
 use std::os::raw::{c_char, c_int, c_ushort};
 
 /// # Safety
@@ -108,7 +108,7 @@ pub fn general_run_for_api(args: Args, tun_mtu: u16, packet_information: bool) -
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-fn tun_settings(args: &Args) -> std::io::Result<tproxy_config::TproxyArgs> {
+fn tun_settings(args: &crate::args::AdapterOptions) -> std::io::Result<tproxy_config::TproxyArgs> {
     use std::io::{Error, ErrorKind::InvalidInput};
     let mut settings = tproxy_config::TproxyArgs::new();
     let (ip, gateway) = match (args.tun_ip, args.tun_gateway) {
@@ -150,7 +150,17 @@ pub async fn general_run_async(
     _packet_information: bool,
     shutdown_token: tokio_util::sync::CancellationToken,
 ) -> std::io::Result<usize> {
-    let mut args = args;
+    run_cli(Cli::from(args), tun_mtu, _packet_information, shutdown_token).await
+}
+
+/// Run the standalone CLI with its platform-specific adapter settings.
+pub async fn run_cli(
+    cli: Cli,
+    tun_mtu: u16,
+    _packet_information: bool,
+    shutdown_token: tokio_util::sync::CancellationToken,
+) -> std::io::Result<usize> {
+    let mut args = cli.args;
     let _proxy_addr = if let Some(addr) = args.proxy.addr.as_ref()
         && let Some(addr) = addr.resolve_using_tokio().await?.next()
     {
@@ -161,7 +171,7 @@ pub async fn general_run_async(
     };
 
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    let mut tproxy_args = tun_settings(&args)?;
+    let mut tproxy_args = tun_settings(&cli.adapter)?;
     let mut tun_config = tun::Configuration::default();
 
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -318,12 +328,13 @@ mod tun_settings_tests {
     use super::*;
     use clap::Parser;
 
-    fn parse(flags: &[&str]) -> Result<Args, clap::Error> {
-        Args::try_parse_from(
+    fn parse(flags: &[&str]) -> Result<crate::args::AdapterOptions, clap::Error> {
+        Cli::try_parse_from(
             ["tun2proxy-bin", "--setup", "--proxy", "socks5://127.0.0.1:1080"]
                 .into_iter()
                 .chain(flags.iter().copied()),
         )
+        .map(|cli| cli.adapter)
     }
 
     #[test]

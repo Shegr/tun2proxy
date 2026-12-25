@@ -65,9 +65,9 @@ fn run_service(_arguments: Vec<std::ffi::OsString>) -> Result<(), crate::BoxErro
 
     // main logic here
     {
-        let args = crate::Args::parse_args();
+        let cli = crate::Cli::parse_args();
 
-        let default = format!("{:?},trust_dns_proto=warn", args.verbosity);
+        let default = format!("{:?},trust_dns_proto=warn", cli.args.verbosity);
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(default)).init();
 
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
@@ -79,7 +79,7 @@ fn run_service(_arguments: Vec<std::ffi::OsString>) -> Result<(), crate::BoxErro
             }
             unsafe { crate::tun2proxy_set_traffic_status_callback(1, Some(traffic_cb), std::ptr::null_mut()) };
 
-            let ret = crate::general_run_async(args.clone(), tun::DEFAULT_MTU, false, shutdown_token).await;
+            let ret = crate::run_cli(cli, tun::DEFAULT_MTU, false, shutdown_token).await;
             match &ret {
                 Ok(sessions) => log::debug!("tun2proxy exited normally, current session count: {sessions}"),
                 Err(e) => log::error!("failed to run tun2proxy with error: {e:?}"),

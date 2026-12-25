@@ -37,12 +37,12 @@ use udpgw::{UDPGW_KEEPALIVE_TIME, UDPGW_MAX_CONNECTIONS, UdpGwClientStream, UdpG
 pub use log::LevelFilter;
 pub use socks5_impl::{ProxyParameters, ProxyType};
 pub use {
-    args::{ArgDns, Args},
+    args::{ArgDns, Args, Cli},
     error::{BoxError, Error, Result},
     traffic_status::{TrafficStatus, tun2proxy_set_traffic_status_callback},
 };
 
-pub use general_api::general_run_async;
+pub use general_api::{general_run_async, run_cli};
 
 pub const FORCE_EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 

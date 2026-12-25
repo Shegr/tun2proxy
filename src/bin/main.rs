@@ -2,10 +2,10 @@ use tun2proxy::{Args, BoxError};
 
 fn main() -> Result<(), BoxError> {
     dotenvy::dotenv().ok();
-    let args = Args::parse_args();
+    let cli = tun2proxy::Cli::parse_args();
 
     #[cfg(all(unix, feature = "daemonize"))]
-    if args.daemonize {
+    if cli.args.daemonize {
         let stdout = std::fs::File::create("/tmp/tun2proxy.out")?;
         let stderr = std::fs::File::create("/tmp/tun2proxy.err")?;
         let daemonize = daemonize::Daemonize::new()
@@ -18,7 +18,7 @@ fn main() -> Result<(), BoxError> {
     }
 
     #[cfg(all(windows, feature = "daemonize"))]
-    if args.daemonize {
+    if cli.args.daemonize {
         tun2proxy::win_svc::start_service()?;
         return Ok(());
     }
@@ -26,7 +26,7 @@ fn main() -> Result<(), BoxError> {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let (timer_cancel_tx, timer_cancel_rx) = std::sync::mpsc::channel();
     let (res, timer_handle) = rt.block_on(async move {
-        let res = main_async(args).await;
+        let res = main_async(cli).await;
         // Start a timer to force exit after FORCE_EXIT_TIMEOUT seconds. Use a std thread
         // so the timer is not cancelled when the tokio runtime is being shut down.
         let _h = std::thread::spawn(move || {
@@ -63,17 +63,16 @@ fn setup_logging(args: &Args) {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(default)).init();
 }
 
-async fn main_async(args: Args) -> Result<(), BoxError> {
-    setup_logging(&args);
+async fn main_async(cli: tun2proxy::Cli) -> Result<(), BoxError> {
+    setup_logging(&cli.args);
 
     let shutdown_token = tokio_util::sync::CancellationToken::new();
     let main_loop_handle = tokio::spawn({
-        let args = args.clone();
         let shutdown_token = shutdown_token.clone();
         async move {
             #[cfg(all(target_os = "linux", feature = "unshare"))]
-            if args.unshare && args.socket_transfer_fd.is_none() {
-                if let Err(err) = namespace_proxy_main(args, shutdown_token).await {
+            if cli.args.unshare && cli.args.socket_transfer_fd.is_none() {
+                if let Err(err) = namespace_proxy_main(cli.args, shutdown_token).await {
                     log::error!("namespace proxy error: {err}");
                 }
                 return Ok(0);
@@ -85,8 +84,8 @@ async fn main_async(args: Args) -> Result<(), BoxError> {
             }
             unsafe { tun2proxy::tun2proxy_set_traffic_status_callback(1, Some(traffic_cb), std::ptr::null_mut()) };
 
-            let mtu = args.mtu;
-            let ret = tun2proxy::general_run_async(args, mtu, cfg!(target_os = "macos"), shutdown_token).await;
+            let mtu = cli.args.mtu;
+            let ret = tun2proxy::run_cli(cli, mtu, cfg!(target_os = "macos"), shutdown_token).await;
             if let Err(err) = &ret {
                 log::error!("main loop error: {err}");
             }

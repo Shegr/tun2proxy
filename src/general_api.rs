@@ -361,11 +361,12 @@ mod tun_settings_tests {
     fn discovers_file_only_beside_executable() {
         let dir = tempfile::tempdir().unwrap();
         let exe = || Ok(dir.path().join("tun2proxy-bin"));
+        std::fs::write(dir.path().join("tunnetcfg"), "ignored").unwrap();
         let mut options = parse(&[]).unwrap();
         options.load_config(exe).unwrap();
         assert_eq!(tun_settings(&options).unwrap().tun_ip, tproxy_config::TUN_IPV4);
         std::fs::write(
-            dir.path().join("tunnetcfg"),
+            dir.path().join("tun2proxy.json"),
             r#"{"tun_ip":"192.168.254.33","tun_gateway":"192.168.254.1","tun_netmask":"255.255.255.192"}"#,
         )
         .unwrap();
@@ -402,7 +403,7 @@ mod tun_settings_tests {
     #[test]
     fn invalid_files_never_silently_fall_back() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tunnetcfg");
+        let path = dir.path().join("tun2proxy.json");
         let exe = || Ok(dir.path().join("bin"));
         for contents in [
             "",

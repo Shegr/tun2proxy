@@ -230,7 +230,7 @@ mod desktop {
 
     #[derive(Debug, Clone, Default, clap::Args)]
     pub(crate) struct AdapterOptions {
-        /// Use this JSON file instead of the optional tunnetcfg beside the executable.
+        /// Use this JSON file instead of the optional tun2proxy.json beside the executable.
         #[arg(long, value_name = "FILE", conflicts_with_all = ["tun_ip","tun_gateway","tun_netmask"])]
         pub tun_config: Option<std::path::PathBuf>,
 
@@ -267,7 +267,7 @@ mod desktop {
             let explicit = self.tun_config.is_some();
             let path = match &self.tun_config {
                 Some(path) => path.clone(),
-                None => executable()?.with_file_name("tunnetcfg"),
+                None => executable()?.with_file_name("tun2proxy.json"),
             };
             let context = |err: Error| Error::new(err.kind(), format!("{}: {err}", path.display()));
             let meta = match std::fs::symlink_metadata(&path) {

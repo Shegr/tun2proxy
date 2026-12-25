@@ -128,7 +128,7 @@ A connected TUN route can take priority over a broader LAN route installed by
 `--bypass`. On Windows, Linux and macOS, the standalone binary supports three
 ways to configure the adapter. The proxy and other options are unchanged.
 
-1. **Defaults.** With no adapter flags and no `tunnetcfg` file, the adapter
+1. **Defaults.** With no adapter flags and no `tun2proxy.json` file, the adapter
    keeps its existing address (`10.0.0.33/24`) and gateway (`10.0.0.1`).
 2. **Command line.** Add the following flags to the command above. Supply the
    address and gateway together. This skips automatic file lookup entirely.
@@ -137,7 +137,7 @@ ways to configure the adapter. The proxy and other options are unchanged.
    --tun-ip 192.168.254.33 --tun-gateway 192.168.254.1 --tun-netmask 255.255.255.0
    ```
 
-3. **File.** Save this UTF-8 JSON as `tunnetcfg` (no extension) next to
+3. **File.** Save this UTF-8 JSON as `tun2proxy.json` next to
    `tun2proxy-bin.exe` or `tun2proxy-bin`. The binary looks beside the executable,
    regardless of the working directory. Restart it after editing the file.
 
@@ -160,7 +160,7 @@ Choose an unused subnet. The address and gateway must be distinct hosts in
 that subnet. The optional mask defaults to `255.255.255.0`. These options
 configure the adapter and automatic routing. They do not select the virtual
 DNS pool. To restore defaults, remove the adapter flags and rename or remove
-`tunnetcfg`. Library and JNI callers do not read this file. Android and iOS
+`tun2proxy.json`. Library and JNI callers do not read this file. Android and iOS
 builds do not expose the adapter options.
 
 ## Manual Setup

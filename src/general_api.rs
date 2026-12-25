@@ -1,4 +1,6 @@
-use crate::{Args, Cli};
+use crate::Args;
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+use crate::Cli;
 use std::os::raw::{c_char, c_int, c_ushort};
 
 /// # Safety
@@ -150,9 +152,18 @@ pub async fn general_run_async(
     _packet_information: bool,
     shutdown_token: tokio_util::sync::CancellationToken,
 ) -> std::io::Result<usize> {
-    run_cli(Cli::from(args), tun_mtu, _packet_information, shutdown_token).await
+    run_inner(
+        args,
+        tun_mtu,
+        _packet_information,
+        shutdown_token,
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        Default::default(),
+    )
+    .await
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 /// Run the standalone CLI with its platform-specific adapter settings.
 pub async fn run_cli(
     cli: Cli,
@@ -160,7 +171,18 @@ pub async fn run_cli(
     _packet_information: bool,
     shutdown_token: tokio_util::sync::CancellationToken,
 ) -> std::io::Result<usize> {
-    let mut args = cli.args;
+    run_inner(cli.args, tun_mtu, _packet_information, shutdown_token, cli.adapter).await
+}
+
+async fn run_inner(
+    mut args: Args,
+    tun_mtu: u16,
+    _packet_information: bool,
+    shutdown_token: tokio_util::sync::CancellationToken,
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))] adapter: crate::args::AdapterOptions,
+) -> std::io::Result<usize> {
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    let mut tproxy_args = tun_settings(&adapter)?;
     let _proxy_addr = if let Some(addr) = args.proxy.addr.as_ref()
         && let Some(addr) = addr.resolve_using_tokio().await?.next()
     {
@@ -170,8 +192,6 @@ pub async fn run_cli(
         None
     };
 
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    let mut tproxy_args = tun_settings(&cli.adapter)?;
     let mut tun_config = tun::Configuration::default();
 
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -335,6 +355,76 @@ mod tun_settings_tests {
                 .chain(flags.iter().copied()),
         )
         .map(|cli| cli.adapter)
+    }
+
+    #[test]
+    fn discovers_file_only_beside_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = || Ok(dir.path().join("tun2proxy-bin"));
+        let mut options = parse(&[]).unwrap();
+        options.load_config(exe).unwrap();
+        assert_eq!(tun_settings(&options).unwrap().tun_ip, tproxy_config::TUN_IPV4);
+        std::fs::write(
+            dir.path().join("tunnetcfg"),
+            r#"{"tun_ip":"192.168.254.33","tun_gateway":"192.168.254.1","tun_netmask":"255.255.255.192"}"#,
+        )
+        .unwrap();
+        options.load_config(exe).unwrap();
+        let settings = tun_settings(&options).unwrap();
+        assert_eq!(settings.tun_ip.to_string(), "192.168.254.33");
+        assert_eq!(settings.tun_gateway.to_string(), "192.168.254.1");
+        assert_eq!(settings.tun_netmask.to_string(), "255.255.255.192");
+    }
+
+    #[test]
+    fn explicit_addresses_skip_discovery() {
+        let flags = ["--tun-ip", "192.0.2.2", "--tun-gateway", "192.0.2.1"];
+        let mut options = parse(&flags).unwrap();
+        options.load_config(|| panic!("unexpected lookup")).unwrap();
+        assert_eq!(tun_settings(&options).unwrap().tun_ip.to_string(), "192.0.2.2");
+        assert!(parse(&[&flags[..], &["--tun-config", "other"]].concat()).is_err());
+    }
+
+    #[test]
+    fn explicit_file_requires_existing_path_and_supports_utf8_bom() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("my settings.json");
+        let mut options = parse(&["--tun-config", path.to_str().unwrap()]).unwrap();
+        assert_eq!(
+            options.load_config(|| unreachable!()).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        std::fs::write(path, "\u{feff}{\"tun_ip\":\"192.0.2.33\",\"tun_gateway\":\"192.0.2.1\"}").unwrap();
+        options.load_config(|| unreachable!()).unwrap();
+        assert_eq!(tun_settings(&options).unwrap().tun_netmask, tproxy_config::TUN_NETMASK);
+    }
+
+    #[test]
+    fn invalid_files_never_silently_fall_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tunnetcfg");
+        let exe = || Ok(dir.path().join("bin"));
+        for contents in [
+            "",
+            "{}",
+            "not json",
+            r#"{"tun_ip":"192.0.2.1"}"#,
+            r#"{"tun_ip":"::1","tun_gateway":"192.0.2.1"}"#,
+            r#"{"tun_ip":"192.0.2.2","tun_gateway":"192.0.2.1","unknown":true}"#,
+            r#"{"tun_ip":"192.0.2.2","tun_gateway":"192.0.2.1","tun_gateway":"192.0.2.3"}"#,
+        ] {
+            std::fs::write(&path, contents).unwrap();
+            assert!(parse(&[]).unwrap().load_config(exe).is_err());
+        }
+        std::fs::write(&path, r#"{"tun_ip":"192.0.2.2","tun_gateway":"192.0.3.1"}"#).unwrap();
+        let mut options = parse(&[]).unwrap();
+        options.load_config(exe).unwrap();
+        assert!(tun_settings(&options).is_err());
+        std::fs::write(&path, " ".repeat(4097)).unwrap();
+        assert!(parse(&[]).unwrap().load_config(exe).is_err());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(parse(&[]).unwrap().load_config(exe).is_err());
     }
 
     #[test]

@@ -122,18 +122,46 @@ locally), you will additionally need to provide the public IP address of the ser
 actually tunneled. In such a case, the tool will tell you to specify the address through `--bypass <IP/CIDR>` if you
 wish to make use of the automated setup feature.
 
-### Avoiding TUN subnet conflicts
+### Choosing the TUN IPv4 subnet
 
-If the default TUN subnet overlaps a LAN, its connected route may take precedence over a broader
-`--bypass` route. On Windows, Linux and macOS, choose an unused subnet and pass both the adapter
-address and gateway. For example, add these options to the command above:
+A connected TUN route can take priority over a broader LAN route installed by
+`--bypass`. On Windows, Linux and macOS, the standalone binary supports three
+ways to configure the adapter. The proxy and other options are unchanged.
 
-```text
---tun-ip 192.168.254.33 --tun-gateway 192.168.254.1 --tun-netmask 255.255.255.0
-```
+1. **Defaults.** With no adapter flags and no `tunnetcfg` file, the adapter
+   keeps its existing address (`10.0.0.33/24`) and gateway (`10.0.0.1`).
+2. **Command line.** Add the following flags to the command above. Supply the
+   address and gateway together. This skips automatic file lookup entirely.
 
-The addresses must be distinct hosts in the same subnet. The mask defaults to 255.255.255.0.
-These settings apply to the adapter and automatic route setup. The virtual DNS pool is configured separately.
+   ```text
+   --tun-ip 192.168.254.33 --tun-gateway 192.168.254.1 --tun-netmask 255.255.255.0
+   ```
+
+3. **File.** Save this UTF-8 JSON as `tunnetcfg` (no extension) next to
+   `tun2proxy-bin.exe` or `tun2proxy-bin`. The binary looks beside the executable,
+   regardless of the working directory. Restart it after editing the file.
+
+   ```json
+   {
+     "tun_ip": "192.168.254.33",
+     "tun_gateway": "192.168.254.1",
+     "tun_netmask": "255.255.255.0"
+   }
+   ```
+
+   Alternatively, pass `--tun-config /path/to/file.json` to select a specific file.
+   Do not combine this flag with explicit adapter addresses or a netmask.
+   A missing explicit file, unreadable file, invalid JSON, unknown field or
+   invalid network stops startup before adapter creation. Use a regular file
+   of at most 4096 bytes. Protect the file and its directory from untrusted
+   writes, especially when running with elevated privileges.
+
+Choose an unused subnet. The address and gateway must be distinct hosts in
+that subnet. The optional mask defaults to `255.255.255.0`. These options
+configure the adapter and automatic routing. They do not select the virtual
+DNS pool. To restore defaults, remove the adapter flags and rename or remove
+`tunnetcfg`. Library and JNI callers do not read this file. Android and iOS
+builds do not expose the adapter options.
 
 ## Manual Setup
 
@@ -206,6 +234,7 @@ Options:
                                            socks5://myname:pass%40word@127.0.0.1:1080
   -t, --tun <name>                         Name of the tun interface, such as tun0, utun4, etc. If this option is not provided, the
                                            OS will generate a random one
+      --tun-config <FILE>                  Read adapter settings from an explicit JSON file
       --tun-ip <IP>                        IPv4 address of the TUN adapter (requires --tun-gateway)
       --tun-gateway <IP>                   IPv4 gateway of the TUN adapter (requires --tun-ip)
       --tun-netmask <MASK>                 IPv4 netmask for --tun-ip (default: 255.255.255.0)

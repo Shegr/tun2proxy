@@ -213,53 +213,113 @@ impl Default for Args {
     }
 }
 
-/// Command-line options for the standalone binary. Keep adapter options out of
-/// the public Args struct so existing struct literals and FFI callers still work.
-#[derive(Debug, Clone, clap::Parser)]
-#[command(author, version = version_info!(), about = about_info(), long_about = None)]
-#[non_exhaustive]
-pub struct Cli {
-    #[command(flatten)]
-    pub args: Args,
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    #[command(flatten)]
-    pub(crate) adapter: AdapterOptions,
-}
-
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-#[derive(Debug, Clone, Default, clap::Args)]
-pub(crate) struct AdapterOptions {
-    /// IPv4 address of the TUN adapter (requires --tun-gateway).
-    #[arg(long, value_name = "IP", requires = "tun_gateway")]
-    pub tun_ip: Option<std::net::Ipv4Addr>,
+mod desktop {
+    use super::*;
+    /// Command-line options for the standalone binary. Keep adapter options out of
+    /// the public Args struct so existing struct literals and FFI callers still work.
+    #[derive(Debug, Clone, clap::Parser)]
+    #[command(author, version = version_info!(), about = about_info(), long_about = None)]
+    #[non_exhaustive]
+    pub struct Cli {
+        #[command(flatten)]
+        pub args: Args,
+        #[command(flatten)]
+        pub(crate) adapter: AdapterOptions,
+    }
 
-    /// IPv4 gateway of the TUN adapter (requires --tun-ip).
-    #[arg(long, value_name = "IP", requires = "tun_ip")]
-    pub tun_gateway: Option<std::net::Ipv4Addr>,
+    #[derive(Debug, Clone, Default, clap::Args)]
+    pub(crate) struct AdapterOptions {
+        /// Use this JSON file instead of the optional tunnetcfg beside the executable.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["tun_ip","tun_gateway","tun_netmask"])]
+        pub tun_config: Option<std::path::PathBuf>,
 
-    /// IPv4 netmask for --tun-ip (default: 255.255.255.0).
-    #[arg(long, value_name = "MASK", requires = "tun_ip")]
-    pub tun_netmask: Option<std::net::Ipv4Addr>,
-}
+        /// IPv4 address of the TUN adapter.
+        #[arg(long, value_name = "IP", requires = "tun_gateway")]
+        pub tun_ip: Option<std::net::Ipv4Addr>,
 
-impl From<Args> for Cli {
-    fn from(args: Args) -> Self {
-        Self {
-            args,
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            adapter: AdapterOptions::default(),
+        /// IPv4 gateway of the TUN adapter.
+        #[arg(long, value_name = "IP", requires = "tun_ip")]
+        pub tun_gateway: Option<std::net::Ipv4Addr>,
+
+        /// IPv4 netmask for --tun-ip (default: 255.255.255.0).
+        #[arg(long, value_name = "MASK", requires = "tun_ip")]
+        pub tun_netmask: Option<std::net::Ipv4Addr>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct AdapterFile {
+        tun_ip: std::net::Ipv4Addr,
+        tun_gateway: std::net::Ipv4Addr,
+        #[serde(default)]
+        tun_netmask: Option<std::net::Ipv4Addr>,
+    }
+
+    impl AdapterOptions {
+        // Resolve only for the standalone binary, before daemonization. Library
+        // callers must never pick up settings from their host application.
+        pub(crate) fn load_config(&mut self, executable: impl FnOnce() -> std::io::Result<std::path::PathBuf>) -> std::io::Result<()> {
+            use std::io::{Error, ErrorKind, Read};
+            if self.tun_ip.is_some() || self.tun_gateway.is_some() || self.tun_netmask.is_some() {
+                return Ok(());
+            }
+            let explicit = self.tun_config.is_some();
+            let path = match &self.tun_config {
+                Some(path) => path.clone(),
+                None => executable()?.with_file_name("tunnetcfg"),
+            };
+            let context = |err: Error| Error::new(err.kind(), format!("{}: {err}", path.display()));
+            let meta = match std::fs::symlink_metadata(&path) {
+                Err(err) if !explicit && err.kind() == ErrorKind::NotFound => return Ok(()),
+                result => result.map_err(context)?,
+            };
+            if !meta.is_file() {
+                return Err(context(Error::new(ErrorKind::InvalidInput, "expected a regular file")));
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(&path)
+                .map_err(context)?
+                .take(4097)
+                .read_to_end(&mut bytes)
+                .map_err(context)?;
+            if bytes.len() > 4096 {
+                return Err(context(Error::new(ErrorKind::InvalidData, "file exceeds 4096 bytes")));
+            }
+            let data = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+            let file: AdapterFile = serde_json::from_slice(data).map_err(|err| context(Error::new(ErrorKind::InvalidData, err)))?;
+            self.tun_ip = Some(file.tun_ip);
+            self.tun_gateway = Some(file.tun_gateway);
+            self.tun_netmask = file.tun_netmask;
+            Ok(())
+        }
+    }
+
+    impl From<Args> for Cli {
+        fn from(args: Args) -> Self {
+            Self {
+                args,
+                adapter: AdapterOptions::default(),
+            }
+        }
+    }
+
+    impl Cli {
+        pub fn parse_args() -> Self {
+            let mut cli = <Self as clap::Parser>::parse();
+            cli.args.check_setup();
+            if let Err(err) = cli.adapter.load_config(std::env::current_exe) {
+                eprintln!("Cannot load TUN configuration: {err}");
+                std::process::exit(1);
+            }
+            cli
         }
     }
 }
-
-impl Cli {
-    pub fn parse_args() -> Self {
-        let cli = <Self as clap::Parser>::parse();
-        cli.args.check_setup();
-        cli
-    }
-}
-
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+pub(crate) use desktop::AdapterOptions;
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+pub use desktop::Cli;
 impl Args {
     pub fn parse_args() -> Self {
         let args = <Self as ::clap::Parser>::parse();
@@ -388,8 +448,10 @@ mod cli_tests {
             clap::error::ErrorKind::UnknownArgument
         );
         assert_eq!(
-            Cli::try_parse_from(argv).is_ok(),
-            cfg!(any(target_os = "linux", target_os = "windows", target_os = "macos"))
+            Args::try_parse_from(["bin", "--tun-config", "adapter.json"]).unwrap_err().kind(),
+            clap::error::ErrorKind::UnknownArgument
         );
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        assert!(Cli::try_parse_from(argv).is_ok());
     }
 }

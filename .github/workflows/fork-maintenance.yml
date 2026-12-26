@@ -1,0 +1,58 @@
+name: Fork maintenance
+on:
+  schedule:
+    - cron: '17 7 * * *'
+  workflow_dispatch:
+  workflow_run:
+    workflows: ['Push or PR']
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  upstream:
+    if: github.repository == 'Shegr/tun2proxy' && github.event_name != 'workflow_run'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Report upstream changes without merging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          count=$(gh api 'repos/Shegr/tun2proxy/compare/master...tun2proxy:master' --jq '.ahead_by')
+          echo "Upstream commits missing from master: $count" >> "$GITHUB_STEP_SUMMARY"
+          echo '[Compare branches](https://github.com/Shegr/tun2proxy/compare/master...tun2proxy:master)' >> "$GITHUB_STEP_SUMMARY"
+
+  retry:
+    if: >-
+      github.repository == 'Shegr/tun2proxy' &&
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/rust.yml' &&
+      github.event.workflow_run.event == 'push' &&
+      startsWith(github.event.workflow_run.head_branch, 'check/') &&
+      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      checks: read
+    steps:
+      - name: Retry once only if every unsuccessful job lacked a hosted runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
+          jobs=$(gh api "$api/jobs?per_page=100")
+          jq -e '.total_count == (.jobs | length) and all(.jobs[]; .conclusion == "success" or (.conclusion == "cancelled" and (.runner_name // "") == ""))' <<< "$jobs" >/dev/null || exit 0
+          ids=$(jq -r '.jobs[] | select(.conclusion == "cancelled") | .id' <<< "$jobs")
+          test -n "$ids" || exit 0
+          for id in $ids; do
+            gh api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations" --jq '.[].message' | grep -F 'The job was not acquired by Runner of type hosted' >/dev/null || exit 0
+          done
+          test "$(gh api "$api" --jq '.run_attempt')" = 1 || exit 0
+          gh api --method POST "$api/rerun-failed-jobs"
